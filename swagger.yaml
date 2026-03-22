@@ -1,0 +1,415 @@
+openapi: 3.0.3
+info:
+  title: Event Booking System API
+  description: |
+    Mini Event Management System — browse events, book tickets, and check attendance by booking code.
+  version: 1.0.0
+
+servers:
+  - url: http://localhost:3000
+    description: Local development
+
+tags:
+  - name: Health
+  - name: Events
+  - name: Bookings
+  - name: Users
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /events:
+    get:
+      tags: [Events]
+      summary: List upcoming events
+      description: Returns all events with `event_date` in the future, ordered by date ascending.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventListResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags: [Events]
+      summary: Create event
+      description: Creates an event. `remaining_tickets` is initialized equal to `capacity`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEventRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventCreatedResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /events/{id}/attendance:
+    post:
+      tags: [Events]
+      summary: Check in with booking code
+      description: |
+        Validates a booking code for the given event, records attendance (one check-in per booking),
+        and returns how many tickets that user has booked for this event (`ticketsBooked`).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttendanceRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttendanceResponse'
+        '404':
+          description: Invalid code or event mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Booking code already used for check-in
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /bookings:
+    post:
+      tags: [Bookings]
+      summary: Book a ticket
+      description: |
+        Books one ticket in a database transaction. Decrements `remaining_tickets` only when
+        inventory is available (row locked with `SELECT ... FOR UPDATE` to reduce race conditions).
+        Returns a unique `bookingCode` for the attendee.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBookingRequest'
+      responses:
+        '201':
+          description: Booked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingCreatedResponse'
+        '404':
+          description: User or event not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Sold out or inventory conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Event is in the past
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/{id}/bookings:
+    get:
+      tags: [Users]
+      summary: List user bookings
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserBookingsResponse'
+        '404':
+          description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        data:
+          type: object
+          properties:
+            status:
+              type: string
+              example: ok
+
+    Event:
+      type: object
+      properties:
+        id:
+          type: integer
+        title:
+          type: string
+        description:
+          type: string
+          nullable: true
+        date:
+          type: string
+          format: date-time
+          description: Event start (ISO 8601)
+        total_capacity:
+          type: integer
+        remaining_tickets:
+          type: integer
+
+    EventListResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Event'
+
+    CreateEventRequest:
+      type: object
+      required: [title, date, capacity]
+      properties:
+        title:
+          type: string
+          maxLength: 255
+        date:
+          type: string
+          format: date-time
+          description: ISO 8601 datetime
+        capacity:
+          type: integer
+          minimum: 1
+        description:
+          type: string
+          nullable: true
+
+    EventCreatedResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        data:
+          $ref: '#/components/schemas/Event'
+
+    CreateBookingRequest:
+      type: object
+      required: [userId, eventId]
+      properties:
+        userId:
+          type: integer
+          minimum: 1
+        eventId:
+          type: integer
+          minimum: 1
+
+    BookingCreatedResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        data:
+          type: object
+          properties:
+            bookingId:
+              type: integer
+            bookingCode:
+              type: string
+              description: Unique code for check-in and reference
+            userId:
+              type: integer
+            eventId:
+              type: integer
+            remainingTickets:
+              type: integer
+              description: Event remaining tickets after this booking
+
+    UserBookingRow:
+      type: object
+      properties:
+        bookingId:
+          type: integer
+        bookingCode:
+          type: string
+        bookingDate:
+          type: string
+          format: date-time
+        eventId:
+          type: integer
+        eventTitle:
+          type: string
+        eventDate:
+          type: string
+          format: date-time
+        eventRemainingTickets:
+          type: integer
+
+    UserBookingsResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserBookingRow'
+
+    AttendanceRequest:
+      type: object
+      required: [code]
+      properties:
+        code:
+          type: string
+          description: Booking code from POST /bookings response
+
+    AttendanceResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        data:
+          type: object
+          properties:
+            eventId:
+              type: integer
+            userId:
+              type: integer
+            bookingId:
+              type: integer
+            ticketsBooked:
+              type: integer
+              description: Total bookings this user has for this event
+
+    ErrorBody:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          description: Present for validation errors (array of issues)
+          nullable: true
+
+    ErrorResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          $ref: '#/components/schemas/ErrorBody'
+
+    ValidationErrorResponse:
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
+      example:
+        success: false
+        error:
+          code: VALIDATION_ERROR
+          message: Validation failed.
+          details:
+            - type: field
+              msg: title is required
+              path: title
+              location: body
